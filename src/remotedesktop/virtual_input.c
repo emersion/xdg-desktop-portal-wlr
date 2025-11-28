@@ -1,8 +1,8 @@
 #include "virtual_input.h"
 
+#include "virtual-keyboard-unstable-v1-client-protocol.h"
 #include "wlr-virtual-pointer-unstable-v1-client-protocol.h"
 
-#include "remotedesktop.h"
 #include "xdpw.h"
 #include "logger.h"
 
@@ -25,6 +25,22 @@ static void wlr_registry_handle_add(void *data, struct wl_registry *reg,
 			interface, version);
 		ctx->virtual_pointer_manager = wl_registry_bind(reg, id,
 			&zwlr_virtual_pointer_manager_v1_interface, version);
+	} else if (!strcmp(interface, zwp_virtual_keyboard_manager_v1_interface.name)) {
+		uint32_t version = ver;
+		if (VIRTUAL_KEYBOARD_VERSION < ver) {
+			version = VIRTUAL_KEYBOARD_VERSION;
+		} else if (ver < VIRTUAL_KEYBOARD_VERSION_MIN) {
+			version = VIRTUAL_KEYBOARD_VERSION_MIN;
+		}
+		logprint(DEBUG,
+			"wlroots: |-- registered to interface %s (Version %u)",
+			interface, version);
+		ctx->virtual_keyboard_manager = wl_registry_bind(reg, id,
+			&zwp_virtual_keyboard_manager_v1_interface, version);
+	} else if (strcmp(interface, wl_seat_interface.name) == 0) {
+		if (!ctx->seat) {
+			ctx->seat = wl_registry_bind(reg, id, &wl_seat_interface, 1);
+		}
 	}
 }
 
@@ -59,11 +75,24 @@ int xdpw_virtual_input_init(struct xdpw_state *state) {
 		state->config->remotedesktop_conf.allowed_devices &= ~POINTER;
 	}
 
+	// Remove keyboard from allowed devices if the protocol isn't supported
+	if (!ctx->virtual_keyboard_manager) {
+		logprint(WARN, "Compositor doesn't support %s!",
+			zwp_virtual_keyboard_manager_v1_interface.name);
+		state->config->remotedesktop_conf.allowed_devices &= ~KEYBOARD;
+	}
+
 	return 0;
 }
 
 void xdpw_virtual_input_finish(struct xdpw_remotedesktop_context *ctx) {
 	if (ctx->virtual_pointer_manager) {
 		zwlr_virtual_pointer_manager_v1_destroy(ctx->virtual_pointer_manager);
+	}
+	if (ctx->virtual_keyboard_manager) {
+		zwp_virtual_keyboard_manager_v1_destroy(ctx->virtual_keyboard_manager);
+	}
+	if (ctx->seat) {
+		wl_seat_destroy(ctx->seat);
 	}
 }
