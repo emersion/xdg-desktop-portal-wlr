@@ -6,6 +6,7 @@
 #include "config.h"
 #include "remotedesktop_common.h"
 #include "screencast.h"
+#include "virtual_input.h"
 #include "xdpw.h"
 
 static const char object_path[] = "/org/freedesktop/portal/desktop";
@@ -19,6 +20,30 @@ static struct xdpw_session *get_session_from_handle(struct xdpw_state *state, ch
 		}
 	}
 	return NULL;
+}
+
+static int get_session_from_sd_bus(sd_bus_message *msg, struct xdpw_state *state,
+		uint32_t device_type, struct xdpw_session **sess) {
+	char *session_handle;
+	int ret = sd_bus_message_read(msg, "o", &session_handle);
+	if (ret < 0) {
+		return ret;
+	}
+	logprint(TRACE, "remotedesktop: session_handle: %s", session_handle);
+
+	*sess = get_session_from_handle(state, session_handle);
+	if (!*sess) {
+		logprint(WARN, "remotedesktop: session not found");
+		return -ENOENT;
+	}
+	logprint(TRACE, "remotedesktop: session found");
+
+	if (!((*sess)->remotedesktop_data.devices & device_type)) {
+		logprint(ERROR, "remotedesktop: remote tried to control forbidden device type %u!",
+			device_type);
+		return -EPERM;
+	}
+	return 0;
 }
 
 static int method_remotedesktop_create_session(sd_bus_message *msg, void *data,
@@ -211,6 +236,14 @@ static int method_remotedesktop_start(sd_bus_message *msg, void *data, sd_bus_er
 		}
 	}
 
+	remote = &sess->remotedesktop_data;
+	struct wl_output *output = NULL;
+	if (cast && cast->target->output) {
+		output = cast->target->output->output;
+	}
+	remote->virtual_pointer = zwlr_virtual_pointer_manager_v1_create_virtual_pointer_with_output(
+			state->remotedesktop.virtual_pointer_manager, NULL, output);
+
 	ret = sd_bus_message_read(msg, "s", &parent_window);
 	if (ret < 0) {
 		return ret;
@@ -243,7 +276,6 @@ static int method_remotedesktop_start(sd_bus_message *msg, void *data, sd_bus_er
 		return ret;
 	}
 
-	remote = &sess->remotedesktop_data;
 	sd_bus_message *reply = NULL;
 	ret = sd_bus_message_new_method_return(msg, &reply);
 	if (ret < 0) {
@@ -354,32 +386,230 @@ static int method_remotedesktop_start(sd_bus_message *msg, void *data, sd_bus_er
 
 static int method_remotedesktop_notify_pointer_motion(sd_bus_message *msg,
 		void *data, sd_bus_error *ret_error) {
-	logprint(ERROR, "remotedesktop: notify_pointer_motion called, but not supported!");
-	return -ENOTSUP;
+	struct xdpw_state *state = data;
+
+	int ret = 0;
+	struct xdpw_session *sess;
+	double dx = 0, dy = 0;
+
+	logprint(TRACE, "remotedesktop: npm: method invoked");
+	ret = get_session_from_sd_bus(msg, state, POINTER, &sess);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = sd_bus_message_skip(msg, "a{sv}");
+	if (ret < 0) {
+		return ret;
+	}
+	ret = sd_bus_message_read(msg, "dd", &dx, &dy);
+	if (ret < 0) {
+		return ret;
+	}
+
+	zwlr_virtual_pointer_v1_motion(sess->remotedesktop_data.virtual_pointer, get_time_ms(),
+		wl_fixed_from_double(dx), wl_fixed_from_double(dy));
+	zwlr_virtual_pointer_v1_frame(sess->remotedesktop_data.virtual_pointer);
+
+	return 0;
 }
 
 static int method_remotedesktop_notify_pointer_motion_absolute(
 		sd_bus_message *msg, void *data, sd_bus_error *ret_error) {
-	logprint(ERROR, "remotedesktop: notify_pointer_motion_absolute called, but not supported!");
-	return -ENOTSUP;
+	struct xdpw_state *state = data;
+
+	int ret = 0;
+	struct xdpw_session *sess;
+	double x = 0, y = 0;
+	uint32_t stream_id;
+
+	logprint(TRACE, "remotedesktop: npma: method invoked");
+	ret = get_session_from_sd_bus(msg, state, POINTER, &sess);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = sd_bus_message_skip(msg, "a{sv}");
+	if (ret < 0) {
+		return ret;
+	}
+	ret = sd_bus_message_read(msg, "u", &stream_id);
+	if (ret < 0) {
+		return ret;
+	}
+	ret = sd_bus_message_read(msg, "dd", &x, &y);
+	if (ret < 0) {
+		return ret;
+	}
+
+	struct xdpw_screencast_instance *cast = sess->screencast_data.screencast_instance;
+
+	// This function requires a running screencast, which the coordinates are relative to
+	if (!cast || stream_id != cast->node_id) {
+		logprint(WARN, "remotedesktop: npma: called with invalid stream node id");
+		return -ENOENT;
+	}
+
+	struct xdpw_wlr_output *output = cast->target->output;
+
+	if (output) {
+		zwlr_virtual_pointer_v1_motion_absolute(sess->remotedesktop_data.virtual_pointer,
+			get_time_ms(), x, y, output->width, output->height);
+		zwlr_virtual_pointer_v1_frame(sess->remotedesktop_data.virtual_pointer);
+	} else {
+		// TODO: handle toplevel as a target.
+		// Requires transformation of toplevel local coordinates to screen coordinates
+		logprint(ERROR, "remotedesktop: npma: not implement for toplevel capture");
+		return -ENOENT;
+	}
+
+	return 0;
 }
 
 static int method_remotedesktop_notify_pointer_button(sd_bus_message *msg,
 		void *data, sd_bus_error *ret_error) {
-	logprint(ERROR, "remotedesktop: notify_pointer_button called, but not supported!");
-	return -ENOTSUP;
+	struct xdpw_state *state = data;
+
+	int ret = 0;
+	struct xdpw_session *sess;
+	int32_t button;
+	uint32_t btn_state;
+
+	logprint(DEBUG, "remotedesktop: npb: method invoked");
+	ret = get_session_from_sd_bus(msg, state, POINTER, &sess);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = sd_bus_message_skip(msg, "a{sv}");
+	if (ret < 0) {
+		return ret;
+	}
+	ret = sd_bus_message_read(msg, "i", &button);
+	if (ret < 0) {
+		return ret;
+	}
+	ret = sd_bus_message_read(msg, "u", &btn_state);
+	if (ret < 0) {
+		return ret;
+	}
+
+	if (btn_state == WL_POINTER_BUTTON_STATE_PRESSED) {
+		if (sess->remotedesktop_data.pressed_buttons & 1<<button) {
+			logprint(WARN, "remotedesktop: npb: pointer already pressed, ignoring");
+			return 0;
+		}
+		sess->remotedesktop_data.pressed_buttons |= 1<<button;
+	} else {
+		sess->remotedesktop_data.pressed_buttons &= ~(1<<button);
+	}
+	zwlr_virtual_pointer_v1_button(sess->remotedesktop_data.virtual_pointer, get_time_ms(),
+		button, btn_state);
+	zwlr_virtual_pointer_v1_frame(sess->remotedesktop_data.virtual_pointer);
+	return 0;
 }
 
 static int method_remotedesktop_notify_pointer_axis(sd_bus_message *msg,
 		void *data, sd_bus_error *ret_error) {
-	logprint(ERROR, "remotedesktop: notify_pointer_axis called, but not supported!");
-	return -ENOTSUP;
+	struct xdpw_state *state = data;
+
+	int ret = 0, finish = 0;
+	char *key;
+	struct xdpw_session *sess;
+	double dx = 0, dy = 0;
+
+	logprint(TRACE, "remotedesktop: npa: method invoked");
+	ret = get_session_from_sd_bus(msg, state, POINTER, &sess);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = sd_bus_message_enter_container(msg, 'a', "{sv}");
+	if (ret < 0) {
+		return ret;
+	}
+	while ((ret = sd_bus_message_enter_container(msg, 'e', "sv")) > 0) {
+		ret = sd_bus_message_read(msg, "s", &key);
+		if (ret < 0) {
+			return ret;
+		}
+
+		if (strcmp(key, "finish") == 0) {
+			sd_bus_message_read(msg, "v", "b", &finish);
+			logprint(DEBUG, "remotedesktop: npa: finish: %d", finish);
+		} else {
+			logprint(WARN, "remotedesktop: npa: unknown option: %s", key);
+			sd_bus_message_skip(msg, "v");
+		}
+
+		ret = sd_bus_message_exit_container(msg);
+		if (ret < 0) {
+			return ret;
+		}
+	}
+	if (ret < 0) {
+		return ret;
+	}
+	ret = sd_bus_message_exit_container(msg);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = sd_bus_message_read(msg, "dd", &dx, &dy);
+	if (ret < 0) {
+		return ret;
+	}
+
+	struct zwlr_virtual_pointer_v1 *pointer = sess->remotedesktop_data.virtual_pointer;
+	uint32_t t = get_time_ms();
+
+	zwlr_virtual_pointer_v1_axis_source(pointer, WL_POINTER_AXIS_SOURCE_CONTINUOUS);
+	zwlr_virtual_pointer_v1_axis(pointer, t, WL_POINTER_AXIS_VERTICAL_SCROLL,
+			wl_fixed_from_double(dy));
+	zwlr_virtual_pointer_v1_axis(pointer, t, WL_POINTER_AXIS_HORIZONTAL_SCROLL,
+			wl_fixed_from_double(dx));
+
+	if (finish) {
+		zwlr_virtual_pointer_v1_axis_stop(pointer, t, WL_POINTER_AXIS_VERTICAL_SCROLL);
+		zwlr_virtual_pointer_v1_axis_stop(pointer, t, WL_POINTER_AXIS_HORIZONTAL_SCROLL);
+	}
+
+	zwlr_virtual_pointer_v1_frame(pointer);
+	return 0;
 }
 
 static int method_remotedesktop_notify_pointer_axis_discrete(
 		sd_bus_message *msg, void *data, sd_bus_error *ret_error) {
-	logprint(ERROR, "remotedesktop: notify_pointer_axis_discrete called, but not supported!");
-	return -ENOTSUP;
+	struct xdpw_state *state = data;
+
+	int ret = 0;
+	struct xdpw_session *sess;
+	uint32_t axis;
+	int32_t steps;
+
+	logprint(DEBUG, "remotedesktop: npad: method invoked");
+	ret = get_session_from_sd_bus(msg, state, POINTER, &sess);
+	if (ret < 0) {
+		return ret;
+	}
+
+	ret = sd_bus_message_skip(msg, "a{sv}");
+	if (ret < 0) {
+		return ret;
+	}
+	ret = sd_bus_message_read(msg, "u", &axis);
+	if (ret < 0) {
+		return ret;
+	}
+	ret = sd_bus_message_read(msg, "i", &steps);
+	if (ret < 0) {
+		return ret;
+	}
+
+	zwlr_virtual_pointer_v1_axis_discrete(sess->remotedesktop_data.virtual_pointer,
+			get_time_ms(), axis, wl_fixed_from_double(0.1 * steps), steps);
+	zwlr_virtual_pointer_v1_frame(sess->remotedesktop_data.virtual_pointer);
+	return 0;
 }
 
 static int method_remotedesktop_notify_keyboard_keycode(
@@ -456,10 +686,25 @@ int xdpw_remotedesktop_init(struct xdpw_state *state) {
 	state->remotedesktop = (struct xdpw_remotedesktop_context) { 0 };
 	state->remotedesktop.state = state;
 
+	int err;
+	err = xdpw_virtual_input_init(state);
+	if (err) {
+		goto fail_virtual_input;
+	}
+
 	return sd_bus_add_object_vtable(state->bus, &slot, object_path,
 		interface_name, remotedesktop_vtable, state);
+
+fail_virtual_input:
+	xdpw_virtual_input_finish(&state->remotedesktop);
+
+	return err;
 }
 
 void xdpw_remotedesktop_destroy(struct xdpw_remotedesktop_session_data *data) {
 	logprint(DEBUG, "remotedesktop: destroy called.");
+	if (data->virtual_pointer) {
+		zwlr_virtual_pointer_v1_destroy(data->virtual_pointer);
+		data->virtual_pointer = NULL;
+	}
 }
