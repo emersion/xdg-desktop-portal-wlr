@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <stdio.h>
 #include <sys/timerfd.h>
@@ -8,6 +9,7 @@
 #include <spa/utils/result.h>
 #include <unistd.h>
 
+#include "remotedesktop_common.h"
 #include "xdpw.h"
 #include "logger.h"
 
