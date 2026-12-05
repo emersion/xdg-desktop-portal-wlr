@@ -181,17 +181,46 @@ static struct xdpw_wlr_output *xdpw_wlr_output_find(struct xdpw_screencast_conte
 	return NULL;
 }
 
-bool xdpw_wlr_target_from_data(struct xdpw_screencast_context *ctx, struct xdpw_screencast_target *target,
-		struct xdpw_screencast_restore_data *data) {
-	struct xdpw_wlr_output *out = NULL;
-	out = xdpw_wlr_output_find_by_name(&ctx->output_list, data->output_name);
+bool xdpw_wlr_target_from_data(struct xdpw_screencast_context *ctx,
+		struct xdpw_screencast_target *target,
+		struct xdpw_screencast_restore_data *data,
+		uint32_t type_mask) {
+	if ((type_mask & MONITOR) && data->output_name &&
+			!data->toplevel_identifier) {
+		struct xdpw_wlr_output *out =
+			xdpw_wlr_output_find_by_name(
+				&ctx->output_list, data->output_name);
 
-	if (!out) {
-		return false;
+		if (!out) {
+			return false;
+		}
+
+		target->type = MONITOR;
+		target->output = out;
+
+		return true;
 	}
-	target->type = MONITOR;
-	target->output = out;
-	return true;
+
+	if ((type_mask & WINDOW) && data->toplevel_identifier &&
+			!data->output_name) {
+		struct xdpw_toplevel *toplevel;
+
+		wl_list_for_each(toplevel, &ctx->toplevels, link) {
+			if (toplevel->identifier &&
+					strcmp(toplevel->identifier,
+						data->toplevel_identifier) == 0) {
+				target->type = WINDOW;
+				target->toplevel = toplevel;
+
+				logprint(INFO, "wlroots: restored toplevel: %s",
+					toplevel->identifier);
+
+				return true;
+			}
+		}
+	}
+
+	return false;
 }
 
 static void wlr_remove_output(struct xdpw_wlr_output *out) {
