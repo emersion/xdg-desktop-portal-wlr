@@ -692,7 +692,7 @@ static int method_remotedesktop_notify_keyboard_keysym(
 		return ret;
 	}
 	logprint(DEBUG, "remotedesktop: received symbol %x, state %u", keysym, keystate);
-	keyboard_feed(&sess->remotedesktop_data.keyboard, (xkb_keysym_t)keysym, keystate == 1);
+	keyboard_feed_sym(&sess->remotedesktop_data.keyboard, (xkb_keysym_t)keysym, keystate == 1);
 	return 0;
 }
 

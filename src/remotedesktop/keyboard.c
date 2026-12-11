@@ -374,7 +374,7 @@ static bool update_key_state(struct keyboard *self, xkb_keycode_t code, bool is_
 	return true;
 }
 
-void keyboard_feed(struct keyboard *self, xkb_keysym_t symbol, bool is_pressed) {
+void keyboard_feed_sym(struct keyboard *self, xkb_keysym_t symbol, bool is_pressed) {
 	struct table_entry *entry = keyboard_find_symbol(self, symbol);
 	if (!entry) {
 		char name[256];
