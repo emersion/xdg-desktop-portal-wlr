@@ -35,10 +35,6 @@ struct keyboard {
 	struct xkb_keymap *keymap;
 	struct xkb_state *state;
 
-	size_t lookup_table_size;
-	size_t lookup_table_length;
-	struct table_entry *lookup_table;
-
 	struct intset key_state;
 };
 

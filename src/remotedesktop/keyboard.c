@@ -50,75 +50,6 @@ struct kb_mods {
 	xkb_mod_mask_t depressed, latched, locked;
 };
 
-static void append_entry(struct keyboard *self, xkb_keysym_t symbol, xkb_keycode_t code,
-		int level) {
-	if (self->lookup_table_size <= self->lookup_table_length) {
-		size_t new_size = self->lookup_table_size * 2;
-		struct table_entry *table = realloc(self->lookup_table, new_size * sizeof(*table));
-		if (!table) {
-			return; // TODO: Report this
-		}
-
-		self->lookup_table_size = new_size;
-		self->lookup_table = table;
-	}
-
-	struct table_entry *entry = &self->lookup_table[self->lookup_table_length++];
-
-	entry->symbol = symbol;
-	entry->code = code;
-	entry->level = level;
-}
-
-static void key_iter(struct xkb_keymap *map, xkb_keycode_t code, void *userdata) {
-	struct keyboard *self = userdata;
-
-	size_t n_levels = xkb_keymap_num_levels_for_key(map, code, 0);
-
-	for (size_t level = 0; level < n_levels; level++) {
-		const xkb_keysym_t *symbols;
-		size_t n_syms = xkb_keymap_key_get_syms_by_level(map, code, 0, level, &symbols);
-
-		for (size_t sym_idx = 0; sym_idx < n_syms; sym_idx++) {
-			append_entry(self, symbols[sym_idx], code, level);
-		}
-	}
-}
-
-static int compare_symbols(const void *a, const void *b) {
-	const struct table_entry *x = a;
-	const struct table_entry *y = b;
-
-	if (x->symbol == y->symbol) {
-		return x->code < y->code ? -1 : x->code > y->code;
-	}
-
-	return x->symbol < y->symbol ? -1 : x->symbol > y->symbol;
-}
-
-static int compare_symbols2(const void *a, const void *b) {
-	const struct table_entry *x = a;
-	const struct table_entry *y = b;
-
-	return x->symbol < y->symbol ? -1 : x->symbol > y->symbol;
-}
-
-static int create_lookup_table(struct keyboard *self) {
-	self->lookup_table_length = 0;
-	self->lookup_table_size = 128;
-
-	self->lookup_table = malloc(self->lookup_table_size * sizeof(*self->lookup_table));
-	if (!self->lookup_table) {
-		return -1;
-	}
-
-	xkb_keymap_key_for_each(self->keymap, key_iter, self);
-
-	qsort(self->lookup_table, self->lookup_table_length, sizeof(*self->lookup_table), compare_symbols);
-
-	return 0;
-}
-
 static char *get_symbol_name(xkb_keysym_t sym, char *dst, size_t size) {
 	if (xkb_keysym_get_name(sym, dst, size) >= 0) {
 		return dst;
@@ -150,10 +81,6 @@ int keyboard_init(struct keyboard *self, const struct xkb_rule_names *rule_names
 	self->state = xkb_state_new(self->keymap);
 	if (!self->state) {
 		goto state_failure;
-	}
-
-	if (create_lookup_table(self) < 0) {
-		goto table_failure;
 	}
 
 	char *keymap_string = xkb_keymap_get_as_string(self->keymap, XKB_KEYMAP_FORMAT_TEXT_V1);
@@ -194,8 +121,6 @@ write_failure:
 fd_failure:
 	free(keymap_string);
 keymap_string_failure:
-	free(self->lookup_table);
-table_failure:
 	xkb_state_unref(self->state);
 state_failure:
 	xkb_keymap_unref(self->keymap);
@@ -207,28 +132,68 @@ key_state_failure:
 }
 
 void keyboard_destroy(struct keyboard *self) {
-	free(self->lookup_table);
 	xkb_state_unref(self->state);
 	xkb_keymap_unref(self->keymap);
 	intset_destroy(&self->key_state);
 	xkb_context_unref(self->context);
 }
 
-struct table_entry *keyboard_find_symbol(const struct keyboard *self, xkb_keysym_t symbol) {
-	struct table_entry cmp = { .symbol = symbol };
-
-	struct table_entry *entry = bsearch(&cmp, self->lookup_table, self->lookup_table_length,
-		sizeof(*self->lookup_table), compare_symbols2);
-
-	if (!entry) {
-		return NULL;
+static bool keyboard_symbol_is_mod(xkb_keysym_t symbol) {
+	switch (symbol) {
+	case XKB_KEY_Shift_L:
+	case XKB_KEY_Shift_R:
+	case XKB_KEY_Control_L:
+	case XKB_KEY_Caps_Lock:
+	case XKB_KEY_Shift_Lock:
+	case XKB_KEY_Meta_L:
+	case XKB_KEY_Meta_R:
+	case XKB_KEY_Alt_L:
+	case XKB_KEY_Alt_R:
+	case XKB_KEY_Super_L:
+	case XKB_KEY_Super_R:
+	case XKB_KEY_Hyper_L:
+	case XKB_KEY_Hyper_R:
+	case XKB_KEY_ISO_Level5_Shift:
+	case XKB_KEY_ISO_Level5_Lock:
+		return true;
 	}
 
-	while (entry != self->lookup_table && (entry - 1)->symbol == symbol) {
-		--entry;
-	}
+	return false;
+}
 
-	return entry;
+void keyboard_find_symbol(const struct keyboard *self, xkb_keysym_t symbol,
+		struct table_entry *entry, bool *level_is_match) {
+	entry->symbol = symbol;
+	entry->code = 0;
+	entry->level = 0;
+	*level_is_match = keyboard_symbol_is_mod(symbol);
+
+	for (xkb_keycode_t code = xkb_keymap_min_keycode(self->keymap);
+			code < xkb_keymap_max_keycode(self->keymap); code++) {
+		size_t n_levels = xkb_keymap_num_levels_for_key(self->keymap, code, 0);
+		xkb_level_index_t current_level = xkb_state_key_get_level(self->state, code, 0);
+
+		for (size_t level = 0; level < n_levels; level++) {
+			const xkb_keysym_t *symbols;
+			size_t n_syms = xkb_keymap_key_get_syms_by_level(self->keymap, code, 0, level,
+					&symbols);
+
+			for (size_t sym_idx = 0; sym_idx < n_syms; sym_idx++) {
+				if (symbols[sym_idx] == entry->symbol) {
+					if (current_level == level) {
+						*level_is_match = true;
+					}
+					if (entry->code == 0 || level_is_match) {
+						entry->code = code;
+						entry->level = level;
+					}
+					if (level_is_match) {
+						return;
+					}
+				}
+			}
+		}
+	}
 }
 
 static void keyboard_send_mods(struct keyboard *self) {
@@ -257,50 +222,6 @@ static void keyboard_apply_mods(struct keyboard *self, xkb_keycode_t code, bool 
 	}
 
 	keyboard_send_mods(self);
-}
-
-static struct table_entry *match_level(struct keyboard *self, struct table_entry *entry) {
-	xkb_keysym_t symbol = entry->symbol;
-
-	while (true) {
-		int level;
-
-		level = xkb_state_key_get_level(self->state, entry->code, 0);
-
-		if (entry->level == level) {
-			return entry;
-		}
-
-		if (++entry >= &self->lookup_table[self->lookup_table_length] ||
-				entry->symbol != symbol) {
-			break;
-		}
-	}
-
-	return NULL;
-}
-
-static bool keyboard_symbol_is_mod(xkb_keysym_t symbol) {
-	switch (symbol) {
-	case XKB_KEY_Shift_L:
-	case XKB_KEY_Shift_R:
-	case XKB_KEY_Control_L:
-	case XKB_KEY_Caps_Lock:
-	case XKB_KEY_Shift_Lock:
-	case XKB_KEY_Meta_L:
-	case XKB_KEY_Meta_R:
-	case XKB_KEY_Alt_L:
-	case XKB_KEY_Alt_R:
-	case XKB_KEY_Super_L:
-	case XKB_KEY_Super_R:
-	case XKB_KEY_Hyper_L:
-	case XKB_KEY_Hyper_R:
-	case XKB_KEY_ISO_Level5_Shift:
-	case XKB_KEY_ISO_Level5_Lock:
-		return true;
-	}
-
-	return false;
 }
 
 static void send_key(struct keyboard *self, xkb_keycode_t code, bool is_pressed) {
@@ -357,35 +278,26 @@ static bool update_key_state(struct keyboard *self, xkb_keycode_t code, bool is_
 }
 
 void keyboard_feed_sym(struct keyboard *self, xkb_keysym_t symbol, bool is_pressed) {
-	struct table_entry *entry = keyboard_find_symbol(self, symbol);
-	if (!entry) {
+	bool level_is_match;
+	struct table_entry entry;
+	keyboard_find_symbol(self, symbol, &entry, &level_is_match);
+	if (entry.code == 0) {
 		char name[256];
 		logprint(ERROR, "Failed to look up keyboard symbol: %s",
 			get_symbol_name(symbol, name, sizeof(name)));
 		return;
 	}
 
-	bool level_is_match = true;
-
-	if (!keyboard_symbol_is_mod(symbol)) {
-		struct table_entry *level_entry = match_level(self, entry);
-		if (level_entry) {
-			entry = level_entry;
-		} else {
-			level_is_match = false;
-		}
-	}
-
-	if (!update_key_state(self, entry->code, is_pressed)) {
+	if (!update_key_state(self, entry.code, is_pressed)) {
 		return;
 	}
 
-	keyboard_apply_mods(self, entry->code, is_pressed);
+	keyboard_apply_mods(self, entry.code, is_pressed);
 
 	if (level_is_match) {
-		send_key(self, entry->code, is_pressed);
+		send_key(self, entry.code, is_pressed);
 	} else {
-		send_key_with_level(self, entry->code, is_pressed, entry->level);
+		send_key_with_level(self, entry.code, is_pressed, entry.level);
 	}
 }
 
