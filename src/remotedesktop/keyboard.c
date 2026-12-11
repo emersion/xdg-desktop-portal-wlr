@@ -128,24 +128,6 @@ static char *get_symbol_name(xkb_keysym_t sym, char *dst, size_t size) {
 	return dst;
 }
 
-static void keyboard__dump_entry(const struct keyboard *self, const struct table_entry *entry) {
-	char sym_name[256];
-	get_symbol_name(entry->symbol, sym_name, sizeof(sym_name));
-
-	const char *code_name MAYBE_UNUSED = xkb_keymap_key_get_name(self->keymap, entry->code);
-
-	bool is_pressed MAYBE_UNUSED = intset_is_set(&self->key_state, entry->code);
-
-	logprint(DEBUG, "symbol=%s level=%d code=%s %s", sym_name, entry->level,
-		code_name, is_pressed ? "pressed" : "released");
-}
-
-void keyboard_dump_lookup_table(const struct keyboard *self) {
-	for (size_t i = 0; i < self->lookup_table_length; i++) {
-		keyboard__dump_entry(self, &self->lookup_table[i]);
-	}
-}
-
 int keyboard_init(struct keyboard *self, const struct xkb_rule_names *rule_names) {
 	self->context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
 	if (!self->context) {
@@ -393,10 +375,6 @@ void keyboard_feed_sym(struct keyboard *self, xkb_keysym_t symbol, bool is_press
 			level_is_match = false;
 		}
 	}
-
-#ifndef NDEBUG
-	keyboard__dump_entry(self, entry);
-#endif
 
 	if (!update_key_state(self, entry->code, is_pressed)) {
 		return;
