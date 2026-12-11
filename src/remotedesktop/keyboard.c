@@ -38,8 +38,6 @@
 #include "shm_util.h"
 #include "virtual-keyboard-unstable-v1-client-protocol.h"
 
-#define MAYBE_UNUSED __attribute__((unused))
-
 struct table_entry {
 	xkb_keysym_t symbol;
 	xkb_keycode_t code;
