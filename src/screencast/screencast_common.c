@@ -1,3 +1,7 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+
 #include "xdpw.h"
 #include "screencast_common.h"
 #include <assert.h>
@@ -86,6 +90,25 @@ static int anonymous_shm_open(void) {
 	return -1;
 }
 
+static int create_sized_shm(off_t size) {
+#if defined(__linux__) && defined(MFD_ALLOW_SEALING) && defined(F_ADD_SEALS) && defined(F_SEAL_SHRINK)
+	int memfd = memfd_create("xdpw-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+	if (memfd >= 0) {
+		if (ftruncate(memfd, size) == 0 &&
+				fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK) == 0) {
+			return memfd;
+		}
+		close(memfd);
+	}
+#endif
+	int fd = anonymous_shm_open();
+	if (fd >= 0 && ftruncate(fd, size) < 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
 static struct wl_buffer *import_wl_shm_buffer(struct xdpw_screencast_instance *cast, int fd,
 		enum wl_shm_format fmt, int width, int height, int stride) {
 	struct xdpw_screencast_context *ctx = cast->ctx;
@@ -137,15 +160,9 @@ struct xdpw_buffer *xdpw_buffer_create(struct xdpw_screencast_instance *cast,
 		buffer->size[0] = fmt->stride * buffer->height;
 		buffer->stride[0] = fmt->stride;
 		buffer->offset[0] = 0;
-		buffer->fd[0] = anonymous_shm_open();
+		buffer->fd[0] = create_sized_shm(buffer->size[0]);
 		if (buffer->fd[0] == -1) {
-			logprint(ERROR, "xdpw: unable to create anonymous filedescriptor");
-			xdpw_buffer_destroy(buffer);
-			return NULL;
-		}
-
-		if (ftruncate(buffer->fd[0], buffer->size[0]) < 0) {
-			logprint(ERROR, "xdpw: unable to truncate filedescriptor");
+			logprint(ERROR, "xdpw: unable to allocate shared memory");
 			xdpw_buffer_destroy(buffer);
 			return NULL;
 		}
