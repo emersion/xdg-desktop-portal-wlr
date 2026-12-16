@@ -140,6 +140,10 @@ if scdoc.found()
 	endforeach
 endif
 
+if host_machine.system() == 'linux'
+	subdir('tests')
+endif
+
 summary({
 	'sd-bus provider': sdbus.name(),
 	'systemd service': systemd.found(),
