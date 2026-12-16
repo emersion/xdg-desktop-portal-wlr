@@ -1,6 +1,8 @@
+#include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #include "string_util.h"
 
@@ -32,4 +34,15 @@ char *format_str(const char *fmt, ...) {
 	char *str = vformat_str(fmt, args);
 	va_end(args);
 	return str;
+}
+
+void randname(char *buf) {
+	struct timespec ts;
+	clock_gettime(CLOCK_REALTIME, &ts);
+	long r = ts.tv_nsec;
+	for (int i = 0; i < 6; ++i) {
+		assert(buf[i] == 'X');
+		buf[i] = 'A' + (r & 15) + (r & 16) * 2;
+		r >>= 5;
+	}
 }

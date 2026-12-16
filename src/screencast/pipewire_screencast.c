@@ -19,6 +19,7 @@
 #include "wlr_screencast.h"
 #include "xdpw.h"
 #include "logger.h"
+#include "string_util.h"
 
 #define DAMAGE_REGION_COUNT 16
 

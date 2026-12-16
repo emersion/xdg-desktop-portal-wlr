@@ -244,7 +244,6 @@ struct xdpw_wlr_output {
 	enum wl_output_transform transformation;
 };
 
-void randname(char *buf);
 struct gbm_device *xdpw_gbm_device_create(drmDevice *device);
 void xdpw_gbm_device_update(struct xdpw_screencast_instance *cast);
 struct xdpw_buffer *xdpw_buffer_create(struct xdpw_screencast_instance *cast,

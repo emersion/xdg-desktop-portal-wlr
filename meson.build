@@ -60,6 +60,7 @@ xdpw_files = files(
 	'src/screencast/screencast.c',
 	'src/screencast/chooser.c',
 	'src/screencast/screencast_common.c',
+	'src/screencast/shm.c',
 	'src/screencast/ext_image_copy.c',
 	'src/screencast/wlr_screencast.c',
 	'src/screencast/wlr_screencopy.c',

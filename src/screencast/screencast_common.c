@@ -1,30 +1,15 @@
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-
 #include "xdpw.h"
 #include "screencast_common.h"
+#include "screencast_shm.h"
+#include "string_util.h"
 #include <assert.h>
 #include <fcntl.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/stat.h>
 #include <unistd.h>
 #include <libdrm/drm_fourcc.h>
 #include "linux-dmabuf-unstable-v1-client-protocol.h"
 
 #include "logger.h"
-
-void randname(char *buf) {
-	struct timespec ts;
-	clock_gettime(CLOCK_REALTIME, &ts);
-	long r = ts.tv_nsec;
-	for (int i = 0; i < 6; ++i) {
-		assert(buf[i] == 'X');
-		buf[i] = 'A'+(r&15)+(r&16)*2;
-		r >>= 5;
-	}
-}
 
 struct gbm_device *xdpw_gbm_device_create(drmDevice *device) {
 	if (!(device->available_nodes & (1 << DRM_NODE_RENDER))) {
@@ -69,44 +54,6 @@ void xdpw_gbm_device_update(struct xdpw_screencast_instance *cast) {
 
 	drmFreeDevice(&old_dev);
 	drmFreeDevice(&new_dev);
-}
-
-static int anonymous_shm_open(void) {
-	char name[] = "/xdpw-shm-XXXXXX";
-	int retries = 100;
-
-	do {
-		randname(name + strlen(name) - 6);
-
-		--retries;
-		// shm_open guarantees that O_CLOEXEC is set
-		int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
-		if (fd >= 0) {
-			shm_unlink(name);
-			return fd;
-		}
-	} while (retries > 0 && errno == EEXIST);
-
-	return -1;
-}
-
-static int create_sized_shm(off_t size) {
-#if defined(__linux__) && defined(MFD_ALLOW_SEALING) && defined(F_ADD_SEALS) && defined(F_SEAL_SHRINK)
-	int memfd = memfd_create("xdpw-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-	if (memfd >= 0) {
-		if (ftruncate(memfd, size) == 0 &&
-				fcntl(memfd, F_ADD_SEALS, F_SEAL_SHRINK) == 0) {
-			return memfd;
-		}
-		close(memfd);
-	}
-#endif
-	int fd = anonymous_shm_open();
-	if (fd >= 0 && ftruncate(fd, size) < 0) {
-		close(fd);
-		return -1;
-	}
-	return fd;
 }
 
 static struct wl_buffer *import_wl_shm_buffer(struct xdpw_screencast_instance *cast, int fd,
@@ -160,7 +107,7 @@ struct xdpw_buffer *xdpw_buffer_create(struct xdpw_screencast_instance *cast,
 		buffer->size[0] = fmt->stride * buffer->height;
 		buffer->stride[0] = fmt->stride;
 		buffer->offset[0] = 0;
-		buffer->fd[0] = create_sized_shm(buffer->size[0]);
+		buffer->fd[0] = xdpw_create_sized_shm(buffer->size[0]);
 		if (buffer->fd[0] == -1) {
 			logprint(ERROR, "xdpw: unable to allocate shared memory");
 			xdpw_buffer_destroy(buffer);
