@@ -253,6 +253,10 @@ bool xdpw_wlr_target_chooser(struct xdpw_screencast_context *ctx, struct xdpw_sc
 	case XDPW_CHOOSER_DEFAULT:
 		return wlr_chooser_default(ctx, target, type_mask);
 	case XDPW_CHOOSER_NONE:
+		if (!(type_mask & MONITOR)) {
+			logprint(ERROR, "wlroots: chooser type none requires monitor capture");
+			return false;
+		}
 		target->type = MONITOR;
 		if (ctx->state->config->screencast_conf.output_name) {
 			target->output = xdpw_wlr_output_find_by_name(&ctx->output_list, ctx->state->config->screencast_conf.output_name);
