@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -133,7 +134,17 @@ static bool wlr_chooser(const struct xdpw_chooser *chooser,
 	logprint(DEBUG, "wlroots: chooser called");
 
 	FILE *chooser_in = NULL, *chooser_out = NULL;
-	pid_t pid = spawn_chooser(chooser->cmd, &chooser_in, &chooser_out);
+	char *cmd = format_str("source_types='%s%s%s';\n%s",
+		(type_mask & MONITOR) ? "monitor" : "",
+		(type_mask & MONITOR) && (type_mask & WINDOW) ? "," : "",
+		(type_mask & WINDOW) ? "window" : "", chooser->cmd);
+	if (!cmd) {
+		return false;
+	}
+
+	pid_t pid = spawn_chooser(cmd, &chooser_in, &chooser_out);
+	free(cmd);
+
 	if (pid < 0) {
 		logprint(ERROR, "Failed to fork chooser");
 		return false;

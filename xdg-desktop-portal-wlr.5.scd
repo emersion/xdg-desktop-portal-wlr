@@ -97,6 +97,21 @@ Supported types of choosers via the **chooser_type** option:
 - simple: the chooser is just called without anything further on stdin.
 - dmenu: the chooser receives a newline separated list (dmenu style) of outputs on stdin.
 
+The shell executing **chooser_cmd** has a _source_types_ variable containing
+a comma-separated list of allowed source types. The supported names are
+_monitor_ and _window_; when both are allowed, the value is _monitor,window_.
+
+This variable is not exported. It can be passed to the chooser through
+command-line arguments or explicitly assigned to an environment variable.
+For example, for a chooser that reads _XDPW_SOURCE_TYPES_:
+
+```
+chooser_cmd=XDPW_SOURCE_TYPES="$source_types" wf-stream-chooser
+```
+
+Choosers should only present sources matching the allowed source types.
+Selections that do not match the allowed source types are rejected.
+
 # SEE ALSO
 
 **pipewire**(1)
