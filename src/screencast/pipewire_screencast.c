@@ -472,7 +472,11 @@ static void pwr_handle_stream_param_changed(void *data, uint32_t id,
 				if (bo) {
 					modifier = gbm_bo_get_modifier(bo);
 					gbm_bo_destroy(bo);
-					goto fixate_format;
+					// Some allocators (e.g. NVIDIA's) can't allocate implicit or
+					// linear buffers and silently hand out another layout instead
+					if (modifier == modifiers[i]) {
+						goto fixate_format;
+					}
 				}
 			}
 
