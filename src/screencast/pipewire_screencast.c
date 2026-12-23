@@ -472,7 +472,11 @@ static void pwr_handle_stream_param_changed(void *data, uint32_t id,
 				if (bo) {
 					modifier = gbm_bo_get_modifier(bo);
 					gbm_bo_destroy(bo);
-					goto fixate_format;
+					// Some allocators (e.g. NVIDIA's) can't allocate implicit or
+					// linear buffers and silently hand out another layout instead
+					if (modifier == modifiers[i]) {
+						goto fixate_format;
+					}
 				}
 			}
 
@@ -746,7 +750,8 @@ static void on_core_error(void *data, uint32_t id, int seq, int res, const char*
 	// If our pipewire connection drops then we won't be able to actually
 	// do a screencast.  Exit the process so someone restarts us and the
 	// new xdpw can reconnect to pipewire.
-	logprint(ERROR, "pipewire: fatal error event from core");
+	logprint(ERROR, "pipewire: fatal error event from core: id=%u seq=%d res=%d (%s): %s",
+		id, seq, res, spa_strerror(res), message);
 	exit(1);
 }
 
