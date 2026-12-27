@@ -186,6 +186,13 @@ bool setup_target(struct xdpw_screencast_context *ctx, struct xdpw_session *sess
 		free(target);
 		return false;
 	}
+
+	if (!(type_mask & target->type)) {
+		logprint(ERROR, "wlroots: selected source type is not allowed");
+		free(target);
+		return false;
+	}
+
 	assert(target->output || target->toplevel);
 
 	// Disable screencast sharing to avoid sharing between dmabuf and shm capable clients

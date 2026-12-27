@@ -1,3 +1,4 @@
+#include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -133,7 +134,17 @@ static bool wlr_chooser(const struct xdpw_chooser *chooser,
 	logprint(DEBUG, "wlroots: chooser called");
 
 	FILE *chooser_in = NULL, *chooser_out = NULL;
-	pid_t pid = spawn_chooser(chooser->cmd, &chooser_in, &chooser_out);
+	char *cmd = format_str("source_types='%s%s%s';\n%s",
+		(type_mask & MONITOR) ? "monitor" : "",
+		(type_mask & MONITOR) && (type_mask & WINDOW) ? "," : "",
+		(type_mask & WINDOW) ? "window" : "", chooser->cmd);
+	if (!cmd) {
+		return false;
+	}
+
+	pid_t pid = spawn_chooser(cmd, &chooser_in, &chooser_out);
+	free(cmd);
+
 	if (pid < 0) {
 		logprint(ERROR, "Failed to fork chooser");
 		return false;
@@ -253,6 +264,10 @@ bool xdpw_wlr_target_chooser(struct xdpw_screencast_context *ctx, struct xdpw_sc
 	case XDPW_CHOOSER_DEFAULT:
 		return wlr_chooser_default(ctx, target, type_mask);
 	case XDPW_CHOOSER_NONE:
+		if (!(type_mask & MONITOR)) {
+			logprint(ERROR, "wlroots: chooser type none requires monitor capture");
+			return false;
+		}
 		target->type = MONITOR;
 		if (ctx->state->config->screencast_conf.output_name) {
 			target->output = xdpw_wlr_output_find_by_name(&ctx->output_list, ctx->state->config->screencast_conf.output_name);
