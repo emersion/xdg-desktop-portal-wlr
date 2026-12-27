@@ -470,7 +470,9 @@ static void pwr_handle_stream_param_changed(void *data, uint32_t id,
 				bo = gbm_bo_create(cast->ctx->gbm, cast->current_constraints.width,
 						cast->current_constraints.height, fourcc, flags);
 				if (bo) {
-					modifier = gbm_bo_get_modifier(bo);
+					// GBM may pick an explicit modifier here, but the peer
+					// has only agreed to the one we requested
+					modifier = modifiers[i];
 					gbm_bo_destroy(bo);
 					goto fixate_format;
 				}
