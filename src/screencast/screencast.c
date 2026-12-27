@@ -64,6 +64,7 @@ void xdpw_screencast_instance_init(struct xdpw_screencast_context *ctx,
 	uint32_t output_framerate = 0;
 	if (target->type == MONITOR) {
 		output_framerate = target->output->framerate;
+		cast->current_frame.transformation = target->output->transformation;
 	}
 
 	cast->ctx = ctx;

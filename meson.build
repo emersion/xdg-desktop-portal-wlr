@@ -147,3 +147,8 @@ summary({
 	'systemd service': systemd.found(),
 	'Man pages': scdoc.found(),
 }, bool_yn: true)
+
+test('transform', executable('test-transform', 'tests/transform.c',
+	include_directories: inc,
+	dependencies: wayland_client,
+))

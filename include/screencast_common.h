@@ -88,6 +88,9 @@ struct xdpw_buffer {
 	struct wl_array damage;
 
 	struct wl_buffer *buffer;
+	uint8_t *capture;
+	uint8_t *pixels;
+	uint32_t output_stride;
 };
 
 
@@ -247,6 +250,7 @@ struct xdpw_wlr_output {
 void randname(char *buf);
 struct gbm_device *xdpw_gbm_device_create(drmDevice *device);
 void xdpw_gbm_device_update(struct xdpw_screencast_instance *cast);
+bool xdpw_transform_required(struct xdpw_screencast_instance *cast);
 struct xdpw_buffer *xdpw_buffer_create(struct xdpw_screencast_instance *cast,
 	enum buffer_type buffer_type);
 void xdpw_buffer_destroy(struct xdpw_buffer *buffer);

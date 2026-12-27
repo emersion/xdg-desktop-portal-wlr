@@ -103,6 +103,20 @@ static struct wl_buffer *import_wl_shm_buffer(struct xdpw_screencast_instance *c
 	return buffer;
 }
 
+bool xdpw_transform_required(struct xdpw_screencast_instance *cast) {
+	if (!cast->target->output || (cast->current_frame.transformation == WL_OUTPUT_TRANSFORM_NORMAL &&
+			!cast->current_frame.y_invert)) {
+		return false;
+	}
+	struct xdpw_shm_format *fmt;
+	wl_array_for_each(fmt, &cast->current_constraints.shm_formats) {
+		if (xdpw_bpp_from_drm_fourcc(fmt->fourcc) > 0) {
+			return true;
+		}
+	}
+	return false;
+}
+
 struct xdpw_buffer *xdpw_buffer_create(struct xdpw_screencast_instance *cast,
 		enum buffer_type buffer_type) {
 	struct xdpw_buffer *buffer = calloc(1, sizeof(struct xdpw_buffer));
@@ -133,6 +147,10 @@ struct xdpw_buffer *xdpw_buffer_create(struct xdpw_screencast_instance *cast,
 
 		}
 
+		if (!buffer->height || !fmt->stride || fmt->stride > INT32_MAX / buffer->height) {
+			xdpw_buffer_destroy(buffer);
+			return NULL;
+		}
 		buffer->plane_count = 1;
 		buffer->size[0] = fmt->stride * buffer->height;
 		buffer->stride[0] = fmt->stride;
@@ -154,9 +172,32 @@ struct xdpw_buffer *xdpw_buffer_create(struct xdpw_screencast_instance *cast,
 			buffer->width, buffer->height, fmt->stride);
 		if (buffer->buffer == NULL) {
 			logprint(ERROR, "xdpw: unable to create wl_buffer");
-			close(buffer->fd[0]);
-			free(buffer);
+			xdpw_buffer_destroy(buffer);
 			return NULL;
+		}
+
+		// Keep compositor damage history in the original buffer across captures.
+		if (xdpw_transform_required(cast)) {
+			int bpp = xdpw_bpp_from_drm_fourcc(format);
+			if (bpp <= 0 || !buffer->width || buffer->width > fmt->stride / bpp) {
+				xdpw_buffer_destroy(buffer);
+				return NULL;
+			}
+			buffer->capture = mmap(NULL, buffer->size[0], PROT_READ, MAP_SHARED, buffer->fd[0], 0);
+			close(buffer->fd[0]);
+			buffer->fd[0] = anonymous_shm_open();
+			buffer->output_stride = cast->pwr_format.size.width * bpp;
+			buffer->size[0] = buffer->width * buffer->height * bpp;
+			if (buffer->capture == MAP_FAILED || buffer->fd[0] < 0 ||
+					ftruncate(buffer->fd[0], buffer->size[0]) < 0) {
+				xdpw_buffer_destroy(buffer);
+				return NULL;
+			}
+			buffer->pixels = mmap(NULL, buffer->size[0], PROT_WRITE, MAP_SHARED, buffer->fd[0], 0);
+			if (buffer->pixels == MAP_FAILED) {
+				xdpw_buffer_destroy(buffer);
+				return NULL;
+			}
 		}
 		break;
 	case DMABUF:;
@@ -231,6 +272,12 @@ struct xdpw_buffer *xdpw_buffer_create(struct xdpw_screencast_instance *cast,
 }
 
 void xdpw_buffer_destroy(struct xdpw_buffer *buffer) {
+	if (buffer->capture && buffer->capture != MAP_FAILED) {
+		munmap(buffer->capture, buffer->stride[0] * buffer->height);
+	}
+	if (buffer->pixels && buffer->pixels != MAP_FAILED) {
+		munmap(buffer->pixels, buffer->size[0]);
+	}
 	if (buffer->buffer) {
 		wl_buffer_destroy(buffer->buffer);
 	}

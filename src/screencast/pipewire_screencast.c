@@ -19,6 +19,7 @@
 #include "wlr_screencast.h"
 #include "xdpw.h"
 #include "logger.h"
+#include "transform.h"
 
 #define DAMAGE_REGION_COUNT 16
 
@@ -157,7 +158,15 @@ static void add_pod(struct wl_array *params, const struct spa_pod *pod) {
 
 static void build_formats(struct spa_pod_builder *builder, struct xdpw_screencast_instance *cast,
 		struct wl_array *params) {
-	if (!cast->avoid_dmabufs) {
+	uint32_t width = cast->current_constraints.width;
+	uint32_t height = cast->current_constraints.height;
+	uint32_t transform = cast->current_frame.transformation;
+	bool convert = xdpw_transform_required(cast);
+	if (convert && swaps_axes(transform)) {
+		width = cast->current_constraints.height;
+		height = cast->current_constraints.width;
+	}
+	if (!convert && !cast->avoid_dmabufs) {
 		uint32_t last_format = DRM_FORMAT_INVALID;
 		struct xdpw_format_modifier_pair *fm_pair;
 		wl_array_for_each(fm_pair, &cast->current_constraints.dmabuf_format_modifier_pairs) {
@@ -182,13 +191,12 @@ static void build_formats(struct spa_pod_builder *builder, struct xdpw_screencas
 		}
 	}
 
-	uint32_t *format;
+	struct xdpw_shm_format *format;
 	wl_array_for_each(format, &cast->current_constraints.shm_formats) {
-		enum spa_video_format pw_format = xdpw_format_pw_from_drm_fourcc(*format);
-		if (pw_format != SPA_VIDEO_FORMAT_UNKNOWN) {
-			add_pod(params, build_format(builder, pw_format,
-						cast->current_constraints.width, cast->current_constraints.height,
-						cast->framerate, NULL, 0));
+		enum spa_video_format pw_format = xdpw_format_pw_from_drm_fourcc(format->fourcc);
+		if (pw_format != SPA_VIDEO_FORMAT_UNKNOWN &&
+				(!convert || xdpw_bpp_from_drm_fourcc(format->fourcc) > 0)) {
+			add_pod(params, build_format(builder, pw_format, width, height, cast->framerate, NULL, 0));
 		}
 	}
 }
@@ -235,11 +243,26 @@ void xdpw_pwr_enqueue_buffer(struct xdpw_screencast_instance *cast) {
 
 	bool buffer_corrupt = !cast->current_frame.completed;
 
-	if (cast->current_frame.y_invert) {
-		//TODO: Flip buffer or set stride negative
+	struct xdpw_buffer *buffer = cast->current_frame.xdpw_buffer;
+	uint32_t transform = cast->current_frame.transformation;
+	bool renegotiate = false;
+	if (!buffer_corrupt && buffer->pixels) {
+		int bpp = xdpw_bpp_from_drm_fourcc(buffer->format);
+		uint32_t width = swaps_axes(transform) ? buffer->height : buffer->width;
+		if (buffer->output_stride != width * bpp) {
+			buffer_corrupt = true;
+			renegotiate = true;
+		} else {
+			transform_pixels(buffer->pixels, buffer->capture, buffer->width, buffer->height,
+				buffer->stride[0], bpp, transform, cast->current_frame.y_invert);
+			transform = WL_OUTPUT_TRANSFORM_NORMAL;
+		}
+	} else if (!buffer_corrupt && xdpw_transform_required(cast)) {
+		buffer_corrupt = true;
+		renegotiate = true;
+	} else if (cast->current_frame.y_invert && !buffer_corrupt) {
 		logprint(ERROR, "pipewire: Y-invert flag is not supported");
-		xdpw_screencast_instance_destroy(cast);
-		return;
+		buffer_corrupt = true;
 	}
 
 	logprint(TRACE, "********************");
@@ -254,7 +277,7 @@ void xdpw_pwr_enqueue_buffer(struct xdpw_screencast_instance *cast) {
 
 	struct spa_meta_videotransform *vt;
 	if ((vt = spa_buffer_find_meta_data(spa_buf, SPA_META_VideoTransform, sizeof(*vt)))) {
-		vt->transform = cast->current_frame.transformation;
+		vt->transform = transform;
 		logprint(TRACE, "pipewire: transformation %u", vt->transform);
 	}
 
@@ -264,7 +287,13 @@ void xdpw_pwr_enqueue_buffer(struct xdpw_screencast_instance *cast) {
 		uint32_t damage_counter = 0;
 		struct xdpw_frame_damage *fdamage;
 		bool stopped_for_spa = false;
-		wl_array_for_each(fdamage, &cast->current_frame.damage) {
+		// Capture damage is in untransformed buffer coordinates.
+		struct xdpw_frame_damage full = {0, 0, cast->pwr_format.size.width, cast->pwr_format.size.height};
+		struct wl_array regions = cast->current_frame.damage;
+		if (buffer->pixels) {
+			regions = (struct wl_array){ .data = &full, .size = sizeof(full) };
+		}
+		wl_array_for_each(fdamage, &regions) {
 			*d_region = SPA_REGION(fdamage->x, fdamage->y, fdamage->width, fdamage->height);
 			logprint(TRACE, "pipewire: damage %u %u,%u (%ux%u)", damage_counter,
 					d_region->position.x, d_region->position.y, d_region->size.width, d_region->size.height);
@@ -282,7 +311,7 @@ void xdpw_pwr_enqueue_buffer(struct xdpw_screencast_instance *cast) {
 				{d_region->position.x, d_region->position.y, d_region->size.width, d_region->size.height};
 
 			uint32_t combined_damage_counter = 0;
-			wl_array_for_each(fdamage, &cast->current_frame.damage) {
+			wl_array_for_each(fdamage, &regions) {
 				if (combined_damage_counter++ < damage_counter) {
 					continue;
 				}
@@ -327,6 +356,9 @@ void xdpw_pwr_enqueue_buffer(struct xdpw_screencast_instance *cast) {
 	logprint(TRACE, "********************");
 
 	pw_stream_queue_buffer(cast->stream, pw_buf);
+	if (renegotiate) {
+		pwr_update_stream_param(cast);
+	}
 
 done:
 	cast->current_frame.xdpw_buffer = NULL;
@@ -435,7 +467,13 @@ static void pwr_handle_stream_param_changed(void *data, uint32_t id,
 		cast->buffer_type = DMABUF;
 		data_type = 1<<SPA_DATA_DmaBuf;
 		uint32_t fourcc = xdpw_format_drm_fourcc_from_pw_format(cast->pwr_format.format);
-		assert(has_drm_fourcc(cast, fourcc));
+		if (!has_drm_fourcc(cast, fourcc)) {
+			logprint(WARN, "pipewire: unsupported DMA-BUF format, renegotiating");
+			spa_pod_dynamic_builder_clean(&builder);
+			wl_array_release(&params);
+			pwr_update_stream_param(cast);
+			return;
+		}
 		if ((prop_modifier->flags & SPA_POD_PROP_FLAG_DONT_FIXATE) > 0) {
 			const struct spa_pod *pod_modifier = &prop_modifier->value;
 
@@ -588,7 +626,7 @@ static void pwr_handle_stream_add_buffer(void *data, struct pw_buffer *buffer) {
 		d[plane].maxsize = xdpw_buffer->size[plane];
 		d[plane].mapoffset = 0;
 		d[plane].chunk->size = xdpw_buffer->size[plane];
-		d[plane].chunk->stride = xdpw_buffer->stride[plane];
+		d[plane].chunk->stride = xdpw_buffer->pixels ? xdpw_buffer->output_stride : xdpw_buffer->stride[plane];
 		d[plane].chunk->offset = xdpw_buffer->offset[plane];
 		d[plane].flags = flags;
 		d[plane].fd = xdpw_buffer->fd[plane];
