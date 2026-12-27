@@ -221,6 +221,7 @@ struct xdpw_screencast_instance {
 
 	// fps limit
 	struct fps_limit_state fps_limit;
+	struct xdpw_timer *capture_timer;
 };
 
 struct xdpw_screencast_session_data {
