@@ -599,6 +599,8 @@ static void pwr_handle_stream_add_buffer(void *data, struct pw_buffer *buffer) {
 	}
 }
 
+static void pwr_arm_process_retry(struct xdpw_screencast_instance *cast);
+
 static void pwr_handle_stream_remove_buffer(void *data, struct pw_buffer *buffer) {
 	struct xdpw_screencast_instance *cast = data;
 
@@ -614,6 +616,11 @@ static void pwr_handle_stream_remove_buffer(void *data, struct pw_buffer *buffer
 		cast->current_frame.pw_buffer = NULL;
 		cast->current_frame.xdpw_buffer = NULL;
 		xdpw_wlr_frame_cancel(cast);
+		if (cast->pwr_stream_state) {
+			// The format was renegotiated while streaming: the cancelled
+			// capture won't ask for the next cycle anymore
+			pwr_arm_process_retry(cast);
+		}
 	}
 	for (uint32_t plane = 0; plane < buffer->buffer->n_datas; plane++) {
 		buffer->buffer->datas[plane].fd = -1;
